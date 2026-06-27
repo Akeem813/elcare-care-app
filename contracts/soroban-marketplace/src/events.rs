@@ -25,6 +25,7 @@ pub const LISTING_PRICE_UPDATED: Symbol = symbol_short!("lst_pru");
 pub const LISTING_EXPIRED: Symbol = symbol_short!("lst_expd");
 pub const AUCTION_EXTENDED: Symbol = symbol_short!("auc_ext");
 pub const AUCTION_CANCELLED: Symbol = symbol_short!("auc_cncl");
+pub const PROTOCOL_FEE_COLLECTED: Symbol = symbol_short!("fee_cltd");
 
 // Event data structs
 // Event data structs

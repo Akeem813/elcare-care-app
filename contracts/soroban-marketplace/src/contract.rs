@@ -10,6 +10,8 @@ use soroban_sdk::{
 
 use crate::events::*;
 
+const CONTRACT_VERSION: &str = "0.1.0";
+
 use crate::{
     storage::{
         acquire_auction_lock, acquire_listing_lock, add_artist_auction_id, add_artist_listing_id,
@@ -62,6 +64,15 @@ const MIN_AUCTION_DURATION: u64 = 3_600; // 1 hour
 /// Exposed via `get_auction_bids` for contract-side verification and frontend
 /// fallback.
 const BID_HISTORY_CAP: u32 = 20;
+
+/// Maximum number of offers returned by the read-only offer list views.
+///
+/// These views walk the existing offer-ID indexes and resolve them into full
+/// `Offer` records for external consumption. The cap keeps gas and memory usage
+/// bounded even when a listing or offerer accumulates a large number of offers.
+/// For larger datasets, callers should page through the underlying offer-ID
+/// indexes exposed by `get_listing_offers` and `get_offerer_offers`.
+const MAX_OFFERS_VIEW_LIMIT: u32 = 50;
 
 #[contract]
 pub struct MarketplaceContract;
@@ -1528,16 +1539,45 @@ impl MarketplaceContract {
         Self::get_active_listings(env, limit, start)
     }
 
-    pub fn get_offers_by_listing(env: Env, listing_id: u64) -> Vec<Offer> {
-        let offer_ids = load_listing_offers(&env, listing_id);
-        let mut offers = Vec::new(&env);
+    fn resolve_offer_ids_to_views(env: &Env, offer_ids: Vec<u64>, limit: u32) -> Vec<Offer> {
+        let mut offers = Vec::new(env);
+        let mut count = 0u32;
 
         for offer_id in offer_ids.iter() {
-            if let Some(offer) = load_offer(&env, offer_id) {
+            if count >= limit {
+                break;
+            }
+            if let Some(offer) = load_offer(env, offer_id) {
                 offers.push_back(offer);
+                count += 1;
             }
         }
         offers
+    }
+
+    pub fn get_offers_by_listing(env: Env, listing_id: u64) -> Vec<Offer> {
+        let offer_ids = load_listing_offers(&env, listing_id);
+        Self::resolve_offer_ids_to_views(&env, offer_ids, u32::MAX)
+    }
+
+    /// Return the first `MAX_OFFERS_VIEW_LIMIT` offers for a listing.
+    ///
+    /// This is a read-only view over the existing listing-offer index and does
+    /// not mutate contract state beyond the normal TTL bump performed by the
+    /// storage read helpers.
+    pub fn get_offers_for_listing(env: Env, listing_id: u64) -> Vec<Offer> {
+        let offer_ids = load_listing_offers(&env, listing_id);
+        Self::resolve_offer_ids_to_views(&env, offer_ids, MAX_OFFERS_VIEW_LIMIT)
+    }
+
+    /// Return the first `MAX_OFFERS_VIEW_LIMIT` offers created by an offerer.
+    ///
+    /// This is a read-only view over the existing offerer-offer index and does
+    /// not mutate contract state beyond the normal TTL bump performed by the
+    /// storage read helpers.
+    pub fn get_offers_for_offerer(env: Env, offerer: Address) -> Vec<Offer> {
+        let offer_ids = load_offerer_offers(&env, &offerer);
+        Self::resolve_offer_ids_to_views(&env, offer_ids, MAX_OFFERS_VIEW_LIMIT)
     }
 
     pub fn get_listing_status(env: Env, listing_id: u64) -> ListingStatus {

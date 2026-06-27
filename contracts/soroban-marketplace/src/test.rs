@@ -1,5 +1,5 @@
 ﻿use super::*;
-use crate::types::{ListingStatus, OfferStatus, Recipient};
+use crate::types::{AuctionStatus, ListingStatus, OfferStatus, Recipient};
 
 mod mock_nft {
     use soroban_sdk::{contract, contractimpl, Address, Env};
@@ -1263,6 +1263,106 @@ fn test_make_offer_success() {
 }
 
 #[test]
+fn test_get_offers_for_listing_returns_resolved_offer_records() {
+    let (env, client, artist, buyer, token_id, _contract_id, collection_id) = setup();
+    client.set_admin(&artist);
+    client.add_token_to_whitelist(&token_id);
+
+    let listing_id = create_test_listing(&env, &client, &artist, &token_id);
+    let other_listing_id = client.create_listing(
+        &artist,
+        &12_000_000_i128,
+        &symbol_short!("XLM"),
+        &token_id,
+        &collection_id,
+        &2u64,
+        &valid_recipients(&env, &artist),
+        &None::<u64>,
+    );
+
+    let buyer2 = Address::generate(&env);
+    StellarAssetClient::new(&env, &token_id).mint(&buyer2, &100_000_000_000_i128);
+
+    let offer_id_1 = client.make_offer(&buyer, &listing_id, &5_000_000_i128, &token_id);
+    let offer_id_2 = client.make_offer(&buyer2, &listing_id, &6_000_000_i128, &token_id);
+    client.make_offer(&buyer, &other_listing_id, &7_000_000_i128, &token_id);
+
+    let offers = client.get_offers_for_listing(&listing_id);
+    assert_eq!(offers.len(), 2);
+    assert_eq!(offers.get(0).unwrap().offer_id, offer_id_1);
+    assert_eq!(offers.get(0).unwrap().listing_id, listing_id);
+    assert_eq!(offers.get(0).unwrap().offerer, buyer);
+    assert_eq!(offers.get(0).unwrap().amount, 5_000_000_i128);
+    assert_eq!(offers.get(1).unwrap().offer_id, offer_id_2);
+    assert_eq!(offers.get(1).unwrap().listing_id, listing_id);
+    assert_eq!(offers.get(1).unwrap().offerer, buyer2);
+    assert_eq!(offers.get(1).unwrap().amount, 6_000_000_i128);
+}
+
+#[test]
+fn test_get_offers_for_offerer_returns_resolved_offer_records() {
+    let (env, client, artist, buyer, token_id, _contract_id, collection_id) = setup();
+    client.set_admin(&artist);
+    client.add_token_to_whitelist(&token_id);
+
+    let listing_id = create_test_listing(&env, &client, &artist, &token_id);
+    let other_listing_id = client.create_listing(
+        &artist,
+        &13_000_000_i128,
+        &symbol_short!("XLM"),
+        &token_id,
+        &collection_id,
+        &2u64,
+        &valid_recipients(&env, &artist),
+        &None::<u64>,
+    );
+
+    let buyer2 = Address::generate(&env);
+    StellarAssetClient::new(&env, &token_id).mint(&buyer2, &100_000_000_000_i128);
+
+    let offer_id = client.make_offer(&buyer2, &listing_id, &8_000_000_i128, &token_id);
+    client.make_offer(&buyer, &other_listing_id, &9_000_000_i128, &token_id);
+
+    let offers = client.get_offers_for_offerer(&buyer2);
+    assert_eq!(offers.len(), 1);
+    assert_eq!(offers.get(0).unwrap().offer_id, offer_id);
+    assert_eq!(offers.get(0).unwrap().listing_id, listing_id);
+    assert_eq!(offers.get(0).unwrap().offerer, buyer2);
+    assert_eq!(offers.get(0).unwrap().amount, 8_000_000_i128);
+}
+
+#[test]
+fn test_get_offers_views_return_empty_results_when_none_exist() {
+    let (env, client, artist, buyer, token_id, _contract_id, _collection_id) = setup();
+    client.set_admin(&artist);
+    client.add_token_to_whitelist(&token_id);
+
+    let listing_id = create_test_listing(&env, &client, &artist, &token_id);
+    let offers_for_listing = client.get_offers_for_listing(&listing_id);
+    let offers_for_offerer = client.get_offers_for_offerer(&buyer);
+
+    assert!(offers_for_listing.is_empty());
+    assert!(offers_for_offerer.is_empty());
+}
+
+#[test]
+fn test_get_offers_for_listing_respects_result_limit() {
+    let (env, client, artist, buyer, token_id, _contract_id, _collection_id) = setup();
+    client.set_admin(&artist);
+    client.add_token_to_whitelist(&token_id);
+
+    let listing_id = create_test_listing(&env, &client, &artist, &token_id);
+    for _ in 0..55 {
+        client.make_offer(&buyer, &listing_id, &5_000_000_i128, &token_id);
+    }
+
+    let offers = client.get_offers_for_listing(&listing_id);
+    assert_eq!(offers.len(), 50);
+    assert_eq!(offers.get(0).unwrap().offer_id, 1u64);
+    assert_eq!(offers.get(49).unwrap().offer_id, 50u64);
+}
+
+#[test]
 #[should_panic(expected = "Error(Contract, #17)")]
 fn test_make_offer_on_own_listing_fails() {
     let (env, client, artist, _buyer, token_id, _contract_id, collection_id) = setup();
@@ -1751,7 +1851,7 @@ fn test_buy_artwork_emits_protocol_fee_collected_event() {
 
     // Scan emitted events for ProtocolFeeCollected (topic symbol "fee_cltd")
     let all_events = env.events().all();
-    let fee_event = all_events.iter().find(|e| {
+    let fee_event = all_events.events().iter().find(|e| {
         use soroban_sdk::xdr::{ContractEventBody, ScVal};
         if let ContractEventBody::V0(body) = &e.body {
             body.topics.iter().any(|t| {
@@ -1810,7 +1910,7 @@ fn test_accept_offer_emits_protocol_fee_collected_event() {
     let expected_fee: i128 = offer_amount * 500 / 10_000;
 
     let all_events = env.events().all();
-    let fee_event = all_events.iter().find(|e| {
+    let fee_event = all_events.events().iter().find(|e| {
         use soroban_sdk::xdr::{ContractEventBody, ScVal};
         if let ContractEventBody::V0(body) = &e.body {
             body.topics.iter().any(|t| {
@@ -1870,7 +1970,7 @@ fn test_finalize_auction_emits_protocol_fee_collected_event() {
     let expected_fee: i128 = bid_amount * 500 / 10_000;
 
     let all_events = env.events().all();
-    let fee_event = all_events.iter().find(|e| {
+    let fee_event = all_events.events().iter().find(|e| {
         use soroban_sdk::xdr::{ContractEventBody, ScVal};
         if let ContractEventBody::V0(body) = &e.body {
             body.topics.iter().any(|t| {
@@ -1921,7 +2021,7 @@ fn test_no_fee_event_without_treasury() {
     client.buy_artwork(&buyer, &id);
 
     let all_events = env.events().all();
-    let fee_event = all_events.iter().find(|e| {
+    let fee_event = all_events.events().iter().find(|e| {
         use soroban_sdk::xdr::{ContractEventBody, ScVal};
         if let ContractEventBody::V0(body) = &e.body {
             body.topics.iter().any(|t| {
@@ -3869,7 +3969,7 @@ fn test_cancel_listing_emits_owner_reason() {
     // Extract the cancellation event and verify its reason field
     let events = env.events().all();
     let mut found_cancel_event = false;
-    for event in events.iter() {
+    for event in events.events().iter() {
         use soroban_sdk::xdr::{ContractEventBody, ScVal};
         if let ContractEventBody::V0(body) = &event.body {
             // Check if the event topic matches "lst_cncl"
@@ -3927,7 +4027,7 @@ fn test_cancel_artist_listings_emits_admin_revoked_reason() {
     // Extract the cancellation event and verify its reason field == AdminRevoked
     let events = env.events().all();
     let mut found_cancel_event = false;
-    for event in events.iter() {
+    for event in events.events().iter() {
         use soroban_sdk::xdr::{ContractEventBody, ScVal};
         if let ContractEventBody::V0(body) = &event.body {
             if body.topics.iter().any(|t| {
@@ -4783,25 +4883,23 @@ fn test_bid_inside_trigger_window_extends_auction() {
 
     // Verify AuctionExtended event was emitted.
     let events = env.events().all();
-    let extended_events: soroban_sdk::Vec<_> = events
-        .iter()
-        .filter(|e| {
-            use soroban_sdk::xdr::{ContractEventBody, ScVal};
-            if let ContractEventBody::V0(body) = &e.body {
-                body.topics.iter().any(|t| {
-                    if let ScVal::Symbol(s) = t {
-                        core::str::from_utf8(s.0.as_slice()).unwrap_or("") == "auc_extd"
-                    } else {
-                        false
-                    }
-                })
-            } else {
-                false
+    let mut extended_events = 0u32;
+    for e in events.events().iter() {
+        use soroban_sdk::xdr::{ContractEventBody, ScVal};
+        if let ContractEventBody::V0(body) = &e.body {
+            if body.topics.iter().any(|t| {
+                if let ScVal::Symbol(s) = t {
+                    core::str::from_utf8(s.0.as_slice()).unwrap_or("") == "auc_extd"
+                } else {
+                    false
+                }
+            }) {
+                extended_events += 1;
             }
-        })
-        .collect();
+        }
+    }
     assert_eq!(
-        extended_events.len(),
+        extended_events,
         1,
         "exactly one AuctionExtended event must be emitted"
     );
@@ -4841,25 +4939,23 @@ fn test_bid_outside_trigger_window_does_not_extend() {
 
     // Verify NO AuctionExtended event was emitted.
     let events = env.events().all();
-    let extended_events: soroban_sdk::Vec<_> = events
-        .iter()
-        .filter(|e| {
-            use soroban_sdk::xdr::{ContractEventBody, ScVal};
-            if let ContractEventBody::V0(body) = &e.body {
-                body.topics.iter().any(|t| {
-                    if let ScVal::Symbol(s) = t {
-                        core::str::from_utf8(s.0.as_slice()).unwrap_or("") == "auc_extd"
-                    } else {
-                        false
-                    }
-                })
-            } else {
-                false
+    let mut extended_events = 0u32;
+    for e in events.events().iter() {
+        use soroban_sdk::xdr::{ContractEventBody, ScVal};
+        if let ContractEventBody::V0(body) = &e.body {
+            if body.topics.iter().any(|t| {
+                if let ScVal::Symbol(s) = t {
+                    core::str::from_utf8(s.0.as_slice()).unwrap_or("") == "auc_extd"
+                } else {
+                    false
+                }
+            }) {
+                extended_events += 1;
             }
-        })
-        .collect();
+        }
+    }
     assert_eq!(
-        extended_events.len(),
+        extended_events,
         0,
         "no AuctionExtended event must be emitted when bid is outside the trigger window"
     );
@@ -5035,25 +5131,23 @@ fn test_cancel_auction_emits_event() {
 
     // Verify AuctionCancelled event was emitted.
     let events = env.events().all();
-    let cancel_events: soroban_sdk::Vec<_> = events
-        .iter()
-        .filter(|e| {
-            use soroban_sdk::xdr::{ContractEventBody, ScVal};
-            if let ContractEventBody::V0(body) = &e.body {
-                body.topics.iter().any(|t| {
-                    if let ScVal::Symbol(s) = t {
-                        core::str::from_utf8(s.0.as_slice()).unwrap_or("") == "auc_cncl"
-                    } else {
-                        false
-                    }
-                })
-            } else {
-                false
+    let mut cancel_events = 0u32;
+    for e in events.events().iter() {
+        use soroban_sdk::xdr::{ContractEventBody, ScVal};
+        if let ContractEventBody::V0(body) = &e.body {
+            if body.topics.iter().any(|t| {
+                if let ScVal::Symbol(s) = t {
+                    core::str::from_utf8(s.0.as_slice()).unwrap_or("") == "auc_cncl"
+                } else {
+                    false
+                }
+            }) {
+                cancel_events += 1;
             }
-        })
-        .collect();
+        }
+    }
     assert_eq!(
-        cancel_events.len(),
+        cancel_events,
         1,
         "exactly one AuctionCancelledEvent must be emitted"
     );
@@ -6647,10 +6741,9 @@ fn test_self_bid_blocked_uses_dedicated_error_code() {
     assert!(result.is_err(), "self-bid must return an error");
 
     let err = result.unwrap_err().unwrap();
-    assert_eq!(
-        err,
-        crate::types::MarketplaceError::SelfBidNotAllowed,
-        "error must be SelfBidNotAllowed (#32), not a generic error",
+    assert!(
+        err.is_type(soroban_sdk::xdr::ScErrorType::Contract) && err.get_code() == 32,
+        "error must be SelfBidNotAllowed (#32), got {err:?}",
     );
 }
 
