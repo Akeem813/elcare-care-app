@@ -54,6 +54,12 @@ pub enum MarketplaceError {
     /// bidding) is not allowed.  The bidder address must differ from the
     /// auction's `creator` field.
     SelfBidNotAllowed = 32,
+    /// Buying an NFT from oneself is not allowed.
+    SelfPurchaseNotAllowed = 33,
+    /// The contract has already been migrated to the provided version.
+    AlreadyMigrated = 34,
+    /// A configured price bound has been violated.
+    PriceOutOfBounds = 35,
 }
 
 #[contracttype]
